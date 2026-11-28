@@ -401,3 +401,87 @@ def bootstrap_cross_references() -> dict[str, Any]:
 
     ok_count = sum(1 for r in results if r["ok"])
     return {"ok": True, "total": len(results), "success": ok_count, "details": results}
+
+
+# ── 作品认证版本化与暂停回执种子规范化 ────────────────────────────
+
+def normalize_authentication_versions() -> dict[str, Any]:
+    """把种子认证记录补齐为版本化证书。
+
+    - 已确认（已签发）认证补 current=True、证书版本、根证书编号，并关联作品；
+    - 其余状态补 current=False，保证同一作品同一认证类型至多一个在用版本；
+    - 幂等：重复执行不会重复打标或造数据。
+    """
+    from app.services.authentication import ST_ISSUED
+
+    auth_rows = store.rows("authentication")
+    linked = 0
+    current_marked = 0
+    for index, auth in enumerate(auth_rows, start=1):
+        work_id = auth.get("作品ID") or index
+        work = store.find("creation_work", int(work_id))
+        if work is not None and not auth.get("作品ID"):
+            auth["作品ID"] = work["id"]
+            auth["作品名称"] = work.get("作品名称", "")
+            linked += 1
+        auth.setdefault("证书版本", 1)
+        auth.setdefault("根证书编号", auth.get("登记编号", ""))
+        auth.setdefault("评审结论", None)
+        if auth.get("status") == ST_ISSUED and "current" not in auth:
+            auth["current"] = True
+            current_marked += 1
+        elif "current" not in auth:
+            auth["current"] = False
+    return {
+        "ok": True,
+        "message": "认证版本化规范化完成",
+        "authentication_total": len(auth_rows),
+        "linked_works": linked,
+        "current_versions": current_marked,
+    }
+
+
+def seed_objection_demo() -> dict[str, Any]:
+    """造一条覆盖「异议暂停 → 更正件 → 评审结论 → 新证书生效」的演示链。
+
+    基于种子里已签发的认证 3 派生：先暂停出回执，再送更正件并由评审盖章，
+    让前端打开即可看到完整状态流转；幂等，已存在演示数据时跳过。
+    """
+    from app.services.authentication import AuthenticationService, ST_CORRECTING, ST_ISSUED
+
+    service = AuthenticationService()
+    base = store.find("authentication", 3)
+    if base is None:
+        return {"ok": False, "message": "种子认证 3 不存在，演示链未创建"}
+    already = any(
+        row.get("根证书编号") == (base.get("根证书编号") or base.get("登记编号"))
+        and row.get("id") != base["id"]
+        for row in store.rows("authentication")
+    )
+    if already:
+        return {"ok": True, "message": "认证异议演示链已存在，跳过", "created": 0}
+
+    created: list[dict[str, Any]] = []
+    entry, msg = service.run_action(base["id"], "提出异议", "竹雕展签尺寸需复核")
+    if entry is None:
+        return {"ok": False, "message": msg}
+    created.append(entry)
+
+    correction, msg = service.run_action(base["id"], "报送更正", "展签尺寸规格更正")
+    if correction is None:
+        return {"ok": False, "message": msg}
+    created.append(correction)
+
+    concluded, msg = service.run_action(
+        correction["id"], "出具更正结论", "评审复核盖章：展签尺寸以实测为准，同意换发"
+    )
+    if concluded is None:
+        return {"ok": False, "message": msg}
+    created.append(concluded)
+    return {
+        "ok": True,
+        "message": "认证异议演示链已生成（暂停回执→更正件→盖章结论→新证书）",
+        "created": len(created),
+        "details": [{"id": row["id"], "登记编号": row.get("登记编号"), "status": row.get("status")}
+                    for row in created],
+    }

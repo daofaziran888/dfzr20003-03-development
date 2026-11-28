@@ -89,6 +89,25 @@
       </form>
     </div>
 
+    <!-- 认证异议/更正类动作需要填写事由或评审结论 -->
+    <div v-if="remarkModal.show" class="modal-backdrop" data-testid="remark-modal">
+      <form class="modal" @submit.prevent="submitRemarkAction">
+        <h3>{{ remarkModal.action }}</h3>
+        <label class="create-field">
+          <span>{{ remarkModal.label }}</span>
+          <textarea v-model="remarkModal.text" data-testid="remark-input" rows="4"
+                    :placeholder="remarkModal.placeholder"></textarea>
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="remarkModal.show = false">取消</button>
+          <button class="btn primary" data-testid="submit-remark" type="submit">确认提交</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 作品创作页：参展出借办理（签约核对认证暂停回执与证书版本） -->
+    <LendingPanel v-if="meta.key === 'creation_work'" />
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -121,7 +140,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
   createEntry,
@@ -132,6 +151,15 @@ import {
 } from '@/api/backend-service'
 import { fetchJson } from '@/api/client'
 import type { EntryRow } from '@/data/types'
+import LendingPanel from './LendingPanel.vue'
+
+// 需要随动作提交事由/结论的认证动作及输入项文案
+const REMARK_ACTIONS: Record<string, { label: string; placeholder: string; required: boolean }> = {
+  提出异议: { label: '异议事由', placeholder: '如：竹雕展签尺寸需复核', required: false },
+  报送更正: { label: '更正事项', placeholder: '如：展签尺寸规格更正件', required: false },
+  出具更正结论: { label: '评审盖章结论', placeholder: '请填写评审复核盖章结论（无结论不能签发）', required: true },
+  退回更正件: { label: '退回原因', placeholder: '如：证据不足，更正件不予采信', required: false },
+}
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -155,14 +183,56 @@ const chainEdges = ref<any[]>([])
 const showHeritageChainButton = computed(() =>
   ['skill_card', 'artisan'].includes(meta.key)
 )
-const stats = computed(() => [
-  { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
-  {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === meta.statuses[meta.statuses.length - 1]).length,
-  },
-])
+
+const remarkModal = reactive({
+  show: false,
+  action: '',
+  label: '',
+  placeholder: '',
+  required: false,
+  text: '',
+  rowId: 0,
+})
+
+function openRemarkModal(action: string, row: EntryRow) {
+  const config = REMARK_ACTIONS[action]
+  remarkModal.show = true
+  remarkModal.action = action
+  remarkModal.label = config.label
+  remarkModal.placeholder = config.placeholder
+  remarkModal.required = config.required
+  remarkModal.text = ''
+  remarkModal.rowId = Number(row.id)
+}
+
+async function submitRemarkAction() {
+  if (remarkModal.required && !remarkModal.text.trim()) {
+    errorMessage.value = `「${remarkModal.action}」必须填写${remarkModal.label}`
+    return
+  }
+  remarkModal.show = false
+  await executeAction(remarkModal.rowId, remarkModal.action, remarkModal.text.trim())
+}
+const stats = computed(() => {
+  if (meta.key === 'authentication') {
+    const inProgress = rows.value.filter((row) =>
+      ['已暂停', '更正中'].includes(String(row.status))).length
+    const issued = rows.value.filter((row) => row.status === '已确认').length
+    return [
+      { label: meta.metrics[0], value: total.value },
+      { label: meta.metrics[1], value: inProgress },
+      { label: meta.metrics[2], value: issued },
+    ]
+  }
+  return [
+    { label: meta.metrics[0], value: total.value },
+    { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
+    {
+      label: meta.metrics[2],
+      value: rows.value.filter((row) => row.status === meta.statuses[meta.statuses.length - 1]).length,
+    },
+  ]
+})
 const statusSummary = computed(() =>
   meta.statuses.map((status) => ({
     status,
@@ -206,9 +276,17 @@ async function submitCreate() {
 }
 
 async function runAction(action: string, row: EntryRow) {
+  if (REMARK_ACTIONS[action]) {
+    openRemarkModal(action, row)
+    return
+  }
+  await executeAction(Number(row.id), action)
+}
+
+async function executeAction(id: number, action: string, remark?: string) {
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, id, action, remark)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {

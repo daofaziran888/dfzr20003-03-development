@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from app.seed import SEED_ROWS
@@ -14,12 +15,27 @@ class Store:
         self._tables: dict[str, list[dict[str, Any]]] = {
             name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
         }
+        # 出借与认证异议流程的领域表：合同、认证暂停回执。
+        self._tables["loan_contract"] = []
+        self._tables["suspension_receipt"] = []
+        # 出借签约与认证版本切换需要串行化，保证“同一时点只有一个可签约版本”。
+        self.lock = threading.RLock()
 
     def module_names(self) -> list[str]:
         return sorted(self._tables)
 
     def rows(self, module: str) -> list[dict[str, Any]]:
         return self._tables.setdefault(module, [])
+
+    def next_id(self, module: str) -> int:
+        """分配下一个主键；调用方需自行持有 store.lock。"""
+        return max((int(row.get("id", 0)) for row in self.rows(module)), default=0) + 1
+
+    def reset_tables(self, modules: list[str]) -> None:
+        """清空指定领域表（测试隔离用）。"""
+        with self.lock:
+            for module in modules:
+                self._tables[module] = []
 
     def find(self, module: str, entry_id: int) -> dict[str, Any] | None:
         for row in self.rows(module):

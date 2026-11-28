@@ -183,3 +183,18 @@ def get_heritage_chain(skill_card_id: int | None = None, artisan_id: int | None 
 def get_overview_with_refs() -> dict[str, Any]:
     """返回带跨模块引用信息的总览。"""
     return pipeline.module_overview_with_refs()
+
+
+@router.post("/authentication/normalize-versions")
+def normalize_auth_versions() -> dict[str, Any]:
+    """把种子认证补齐为版本化证书（幂等）。"""
+    return pipeline.normalize_authentication_versions()
+
+
+@router.post("/authentication/seed-objection-demo")
+def seed_objection_demo() -> dict[str, Any]:
+    """生成一条签发异议→暂停回执→更正件→评审结论的演示链（幂等）。"""
+    result = pipeline.seed_objection_demo()
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["message"])
+    return result
